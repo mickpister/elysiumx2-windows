@@ -40,6 +40,25 @@ interface Tab {
   favicon?: string;
   private: boolean;
   bareFallbackQuery?: string;
+  /** True while this tab's main frame is loading an Organic / Web Compare search results page. */
+  searchLoading?: boolean;
+}
+
+/**
+ * A search is "running" while elysium://search?q=... is loading: Organic, Web Compare,
+ * pagination, per-page / mix changes and reloads all go through that URL. An empty query
+ * renders the home view and an address-like query redirects to the site, so neither counts.
+ */
+function isSearchResultsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "elysium:" || parsed.hostname !== "search") return false;
+    const q = (parsed.searchParams.get("q") || "").trim();
+    if (!q) return false;
+    return classifyAddress(q).kind !== "navigate";
+  } catch {
+    return false;
+  }
 }
 
 let win: BrowserWindow | null = null;
@@ -191,6 +210,7 @@ function state() {
     activeId,
     url: tab?.url || "elysium://newtab",
     theme: currentTheme,
+    searching: Boolean(tab?.searchLoading),
     canGoBack: tab?.view.webContents.canGoBack() || false,
     canGoForward: tab?.view.webContents.canGoForward() || false,
     shield: shield.snapshot(),
@@ -325,6 +345,23 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
     tab.favicon = favicons && favicons.length ? favicons[0] : "";
     publish();
   });
+  const setSearchLoading = (loading: boolean) => {
+    if (Boolean(tab.searchLoading) === loading) return;
+    tab.searchLoading = loading;
+    publish();
+  };
+  view.webContents.on("did-start-navigation", (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    setSearchLoading(isSearchResultsUrl(details.url));
+  });
+  const finishSearchLoading = () => {
+    if (!view.webContents.isLoadingMainFrame()) setSearchLoading(false);
+  };
+  view.webContents.on("did-stop-loading", () => setSearchLoading(false));
+  view.webContents.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => {
+    if (isMainFrame) finishSearchLoading();
+  });
+  view.webContents.on("render-process-gone", () => setSearchLoading(false));
   const syncUrl = (next?: string) => {
     const loaded = next || view.webContents.getURL();
     if (loaded) tab.url = loaded;

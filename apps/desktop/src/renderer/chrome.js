@@ -31,6 +31,7 @@ function render(state) {
     syncDeveloperModeUi();
   }
   renderFavicon(state.favicon || "", state.url || "");
+  renderSearchIndicator(Boolean(state.searching));
   lastLockState = state.lock || null;
   renderLock(state.lock);
   if ((state.url || "").startsWith("elysium://vault") && !vaultOpen) toggleVault(true);
@@ -43,6 +44,17 @@ function syncDeveloperModeUi() {
   if (menuEngineBtn) {
     menuEngineBtn.hidden = !developerMode;
   }
+}
+
+const searchLogoBtn = document.getElementById("home");
+const searchStatusEl = document.getElementById("searchStatus");
+function renderSearchIndicator(searching) {
+  if (!searchLogoBtn) return;
+  const wasSearching = searchLogoBtn.classList.contains("searching");
+  if (searching === wasSearching) return;
+  searchLogoBtn.classList.toggle("searching", searching);
+  searchLogoBtn.setAttribute("aria-busy", searching ? "true" : "false");
+  if (searchStatusEl) searchStatusEl.textContent = searching ? "Searching" : "";
 }
 
 function renderFavicon(faviconUrl, currentUrl) {
