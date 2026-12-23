@@ -348,41 +348,51 @@ async function walkPrevCidChain(input: {
   port: number;
   fetchBytes: AnchorFetcher;
   countFetch: () => void;
-}): Promise<boolean> {
+}): Promise<{ reached: boolean; rotationAuthorized: boolean }> {
   let nextCid = input.startPrevCid;
+  let childEnvelope: ReturnType<typeof parseAnchorEnvelope> = null;
+  const failed = { reached: false, rotationAuthorized: false };
   let upperEpoch = input.startEpoch;
   const seen = new Set<string>();
   const root = normalizeAnchorDomain(input.anchorDomain);
   for (let hop = 0; hop < IPFS_CHAIN_MAX_HOPS; hop += 1) {
-    if (!nextCid || nextCid.length !== 59 || seen.has(nextCid)) return false;
+    if (!nextCid || nextCid.length !== 59 || seen.has(nextCid)) return failed;
     seen.add(nextCid);
-    if (nextCid === input.active.cid) return upperEpoch > input.active.epoch;
+    if (nextCid === input.active.cid) {
+      // The anchor directly succeeding the cached anchor must be signed by the cached parent to authorize a rotation.
+      const reached = upperEpoch > input.active.epoch;
+      const rotationAuthorized =
+        reached && childEnvelope !== null && verifyCertbotHybrid(anchorMessage(childEnvelope.payload), childEnvelope, keysFromCache(input.active));
+      return { reached, rotationAuthorized };
+    }
     let bytes: Uint8Array | null = null;
     for (const url of anchorUrls(nextCid, input.host, input.port)) {
       input.countFetch();
       const got = await input.fetchBytes(url);
-      if (got && got.length) {
+      // The origin well-known path serves the current anchor, so only accept bytes matching this CID.
+      if (got && got.length && cidMatchesContent(nextCid, got)) {
         bytes = got;
         break;
       }
     }
-    if (!bytes || !cidMatchesContent(nextCid, bytes)) return false;
+    if (!bytes || !cidMatchesContent(nextCid, bytes)) return failed;
     const env = parseAnchorEnvelope(bytes);
-    if (!env) return false;
+    if (!env) return failed;
+    childEnvelope = env;
     const p = env.payload;
-    if (normalizeAnchorDomain(p.domain) !== root) return false;
-    if (!Number.isInteger(p.epoch) || p.epoch >= upperEpoch || p.epoch <= input.active.epoch) return false;
+    if (normalizeAnchorDomain(p.domain) !== root) return failed;
+    if (!Number.isInteger(p.epoch) || p.epoch >= upperEpoch || p.epoch <= input.active.epoch) return failed;
     const hopKeys: ParentKeys = {
       ecdsaPk: decodePublicKey(p.parent_pub_b64),
       mldsaPk: decodePublicKey(p.parent_mldsa65_pub_b64),
     };
     // A hop is authentic if signed by the parent keys it embeds, or (a parent rotation) by the cached parent.
     const hopMsg = anchorMessage(p);
-    if (!verifyCertbotHybrid(hopMsg, env, hopKeys) && !verifyCertbotHybrid(hopMsg, env, keysFromCache(input.active))) return false;
+    if (!verifyCertbotHybrid(hopMsg, env, hopKeys) && !verifyCertbotHybrid(hopMsg, env, keysFromCache(input.active))) return failed;
     upperEpoch = p.epoch;
     nextCid = p.prev_cid;
   }
-  return false;
+  return failed;
 }
 
 export async function verifyIpfsLock(input: {
@@ -527,7 +537,7 @@ export async function verifyIpfsLock(input: {
     }
     if (payload.epoch > active.epoch && input.dns.ipfsCid !== active.cid && payload.prev_cid !== active.cid) {
       const sameParent = payloadSameParentAsCached(payload, active);
-      const chainOk = await walkPrevCidChain({
+      const chain = await walkPrevCidChain({
         startPrevCid: payload.prev_cid,
         startEpoch: payload.epoch,
         active,
@@ -544,10 +554,10 @@ export async function verifyIpfsLock(input: {
           return empty("failed", "parent signature rejected", { issuedAt, expiresAt, epoch: payload.epoch });
         }
         // Same parent: accept across skipped epochs whether or not unpinned intermediates are still reachable.
-        rotationChainedToActive = chainOk;
+        rotationChainedToActive = chain.reached;
       } else {
-        const rotationSignedByCached = verifyCertbotHybrid(message, envelope, keysFromCache(active));
-        if (!chainOk || !rotationSignedByCached) {
+        // The rotation anchor (direct successor of the cached anchor) must be signed by the cached parent.
+        if (!chain.reached || !chain.rotationAuthorized) {
           return empty("failed", ROGUE_REINSTALL, { issuedAt, expiresAt, epoch: payload.epoch });
         }
         rotationChainedToActive = true;
@@ -557,7 +567,11 @@ export async function verifyIpfsLock(input: {
   const linkedToActive = Boolean(active && (payload.prev_cid === active.cid || rotationChainedToActive));
 
   if (active && now <= active.expires_at && !sameHex(active.parent_pub_fp, payload.parent_pub_fp)) {
-    const chainSigned = linkedToActive && verifyCertbotHybrid(message, envelope, keysFromCache(active));
+    // Skipped-epoch rotation already proved the chain and that the rotation anchor was signed by the cached parent;
+    // the live anchor itself is signed by the new parent, so it must verify under the live parent keys.
+    const chainSigned = rotationChainedToActive
+      ? liveSigOk || verifyCertbotHybrid(message, envelope, keysFromCache(active))
+      : linkedToActive && verifyCertbotHybrid(message, envelope, keysFromCache(active));
     if (!chainSigned) return empty("failed", ROGUE_REINSTALL);
   } else if (!liveSigOk) {
     return empty("failed", "parent signature rejected");
