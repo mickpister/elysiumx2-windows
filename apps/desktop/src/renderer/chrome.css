@@ -367,9 +367,11 @@ html, body {
 }
 
 /* ElysiumX² search-loading indicator: the eX² Home/logo button spins while an Organic or
-   Web Compare search is running, with a tiny "searching..." caption directly underneath. */
+   Web Compare search is running, with a tiny "crawling..." caption directly underneath
+   whose three dots rapidly bounce and alternate. */
 #toolbar button.icon-btn.search-logo-btn {
   position: relative;
+  z-index: 20;
   width: 40px;
   min-width: 40px;
   height: 38px;
@@ -389,6 +391,7 @@ html, body {
   width: 100%;
   height: 100%;
   padding-top: 1px;
+  overflow: visible;
   pointer-events: none;
 }
 .search-logo {
@@ -413,36 +416,56 @@ html, body {
   top: 28px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 21;
   display: inline-flex;
   align-items: baseline;
   justify-content: center;
-  font-size: 8.5px;
+  width: max-content;
+  max-width: none;
+  padding: 0 1px;
+  font-size: 7.5px;
   line-height: 1;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0;
   white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
   color: var(--text);
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
   -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
 }
+.searching-word { display: inline-block; overflow: visible; white-space: nowrap; }
 html[data-theme="light"] .searching-caption { color: #1f1f1f; }
 .search-logo-btn.searching .searching-caption { visibility: visible; opacity: 1; }
-.searching-dots { display: inline-flex; }
+.searching-dots {
+  display: inline-flex;
+  align-items: baseline;
+  overflow: visible;
+  padding-top: 3px;
+  margin-top: -3px;
+}
 .searching-dots span {
   display: inline-block;
   width: 0.5em;
   text-align: center;
-  opacity: 0;
+  opacity: 0.25;
+  transform: translateY(0);
+  will-change: transform, opacity;
 }
-.search-logo-btn.searching .searching-dots span:nth-child(1) { animation: ex2-dot-1 960ms linear infinite; }
-.search-logo-btn.searching .searching-dots span:nth-child(2) { animation: ex2-dot-2 960ms linear infinite; }
-.search-logo-btn.searching .searching-dots span:nth-child(3) { animation: ex2-dot-3 960ms linear infinite; }
-/* . -> .. -> ... -> . every 320ms; fixed-width slots keep "searching" from jittering */
-@keyframes ex2-dot-1 { 0%, 100% { opacity: 1; } }
-@keyframes ex2-dot-2 { 0%, 33.32% { opacity: 0; } 33.33%, 100% { opacity: 1; } }
-@keyframes ex2-dot-3 { 0%, 66.65% { opacity: 0; } 66.66%, 100% { opacity: 1; } }
+.search-logo-btn.searching .searching-dots span {
+  animation: ex2-dot-bounce 480ms ease-in-out infinite;
+}
+.search-logo-btn.searching .searching-dots span:nth-child(1) { animation-delay: 0ms; }
+.search-logo-btn.searching .searching-dots span:nth-child(2) { animation-delay: 120ms; }
+.search-logo-btn.searching .searching-dots span:nth-child(3) { animation-delay: 240ms; }
+/* Rapid staggered bounce + opacity pulse, 480ms cycle, offsets 0 / 120 / 240ms */
+@keyframes ex2-dot-bounce {
+  0%, 100% { transform: translateY(0); opacity: 0.25; }
+  50% { transform: translateY(-2.5px); opacity: 1; }
+}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -457,5 +480,5 @@ html[data-theme="light"] .searching-caption { color: #1f1f1f; }
 @media (max-width: 640px) {
   #toolbar button.icon-btn.search-logo-btn { width: 38px; min-width: 38px; height: 36px; min-height: 36px; padding: 0; }
   .search-logo { width: 24px; height: 24px; }
-  .searching-caption { top: 26px; font-size: 8px; }
+  .searching-caption { top: 26px; font-size: 7px; }
 }

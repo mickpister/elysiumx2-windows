@@ -54,7 +54,7 @@ function renderSearchIndicator(searching) {
   if (searching === wasSearching) return;
   searchLogoBtn.classList.toggle("searching", searching);
   searchLogoBtn.setAttribute("aria-busy", searching ? "true" : "false");
-  if (searchStatusEl) searchStatusEl.textContent = searching ? "Searching" : "";
+  if (searchStatusEl) searchStatusEl.textContent = searching ? "Crawling" : "";
 }
 
 function renderFavicon(faviconUrl, currentUrl) {
