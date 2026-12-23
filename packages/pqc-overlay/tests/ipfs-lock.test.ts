@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../src/canonical.js";
 import { cidMatchesContent, cidV1RawSha256 } from "../src/cid.js";
 import { parseAnchorTxt } from "../src/dns-anchor.js";
-import { CERTBOT_SIG_ALG, generateParentEcdsa, isLowS, signEcdsaP256, signMlDsa65, verifyCertbotHybrid, verifyHybridSignature } from "../src/hybrid-sig.js";
+import { CERTBOT_SIG_ALG, compressedP256, generateParentEcdsa, isLowS, signEcdsaP256, signMlDsa65, verifyCertbotHybrid, verifyHybridSignature } from "../src/hybrid-sig.js";
 import {
   buildAnchorEnvelope,
   completePayload,
@@ -435,5 +435,189 @@ describe("3-tier IPFS lock", () => {
       await proxy.close();
       await origin.close();
     }
+  });
+});
+
+describe("Claim #4: IPFS skipped-epoch chain", () => {
+  const issued = 1_700_000_000;
+  const childFp = "bb".repeat(32);
+  const epSha3 = "cc".repeat(32);
+  type Parent = ReturnType<typeof generateParentEcdsa>;
+  type Ml = ReturnType<typeof ml_dsa65.keygen>;
+
+  function anchor(epoch: number, prevCid: string | null, keys: { parent: Parent; mldsa: Ml }, signer?: { parent: Parent; mldsa: Ml }, domain = "example.com") {
+    const payload = completePayload({
+      domain,
+      parentPub: keys.parent.publicKey,
+      parentMlDsa: keys.mldsa.publicKey,
+      childPubFp: childFp,
+      epSha3,
+      epoch,
+      issuedAt: issued,
+      expiresAt: issued + 100000,
+      prevCid,
+    });
+    const s = signer ?? keys;
+    const message = new TextEncoder().encode(canonicalJson(payload));
+    const built = buildAnchorEnvelope(payload, signEcdsaP256(s.parent.privateKey, message), signMlDsa65(s.mldsa.secretKey, message));
+    return { ...built, payload };
+  }
+
+  function newKeys() {
+    return { parent: generateParentEcdsa(), mldsa: ml_dsa65.keygen() };
+  }
+
+  function cacheFor(a: { cid: string; payload: { parent_pub_fp: string; epoch: number } }, keys: { parent: Parent; mldsa: Ml }) {
+    const cache = memoryAnchorCache();
+    cache.set("example.com", {
+      cid: a.cid,
+      parent_pub_fp: a.payload.parent_pub_fp,
+      epoch: a.payload.epoch,
+      expires_at: issued + 100000,
+      issued_at: issued,
+      parent_ecdsa_pk: Buffer.from(compressedP256(keys.parent.publicKey)!).toString("hex"),
+      parent_mldsa_pk: Buffer.from(keys.mldsa.publicKey).toString("hex"),
+    });
+    return cache;
+  }
+
+  function liveFor(a: { payload: { parent_pub_fp: string } }, keys: { parent: Parent; mldsa: Ml }) {
+    return {
+      domain: "example.com",
+      parentPubFp: a.payload.parent_pub_fp,
+      childPubFp: childFp,
+      epSha3,
+      parent: { ecdsaPk: keys.parent.publicKey, mldsaPk: keys.mldsa.publicKey },
+      port: 443,
+    };
+  }
+
+  function fetcher(store: Map<string, Uint8Array>) {
+    return async (url: string) => {
+      for (const [cid, bytes] of store) if (url.includes(cid)) return bytes;
+      return null;
+    };
+  }
+
+  it("accepts epoch 1 -> 3 and 1 -> 5 from the same parent when intermediates are unpinned", async () => {
+    const keys = newKeys();
+    const a1 = anchor(1, null, keys);
+    for (const target of [3, 5]) {
+      const prev = anchor(target - 1, "b" + "a".repeat(58), keys);
+      const next = anchor(target, prev.cid, keys);
+      const cache = cacheFor(a1, keys);
+      const result = await verifyIpfsLock({
+        dns: { ipfsCid: next.cid, ipfsEpoch: target },
+        live: liveFor(next, keys),
+        cache,
+        now: issued + 20,
+        fetchBytes: fetcher(new Map([[next.cid, next.bytes]])),
+      });
+      expect(result.outcome, "epoch 1 -> " + target).toBe("verified");
+      expect(cache.get("example.com")?.epoch).toBe(target);
+      expect(cache.get("example.com")?.cid).toBe(next.cid);
+    }
+  });
+
+  it("accepts epoch 1 -> 3 from the same parent when the intermediate is reachable and chains correctly", async () => {
+    const keys = newKeys();
+    const a1 = anchor(1, null, keys);
+    const a2 = anchor(2, a1.cid, keys);
+    const a3 = anchor(3, a2.cid, keys);
+    const cache = cacheFor(a1, keys);
+    const result = await verifyIpfsLock({
+      dns: { ipfsCid: a3.cid, ipfsEpoch: 3 },
+      live: liveFor(a3, keys),
+      cache,
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3.cid, a3.bytes], [a2.cid, a2.bytes]])),
+    });
+    expect(result.outcome).toBe("verified");
+  });
+
+  it("rejects a skipped epoch whose parent key changed and whose chain is unreachable", async () => {
+    const oldKeys = newKeys();
+    const newParent = newKeys();
+    const a1 = anchor(1, null, oldKeys);
+    const a2 = anchor(2, a1.cid, newParent);
+    const a3 = anchor(3, a2.cid, newParent);
+    const cache = cacheFor(a1, oldKeys);
+    const result = await verifyIpfsLock({
+      dns: { ipfsCid: a3.cid, ipfsEpoch: 3 },
+      live: liveFor(a3, newParent),
+      cache,
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3.cid, a3.bytes]])),
+    });
+    expect(result.outcome).toBe("failed");
+    expect(result.reason).toBe(ROGUE_REINSTALL);
+    expect(cache.get("example.com")?.cid).toBe(a1.cid);
+  });
+
+  it("accepts a skipped epoch with a changed parent only when the bounded chain reaches the cached anchor and the cached parent signed the rotation", async () => {
+    const oldKeys = newKeys();
+    const newParent = newKeys();
+    const a1 = anchor(1, null, oldKeys);
+    const a2 = anchor(2, a1.cid, newParent, oldKeys);
+    const a3 = anchor(3, a2.cid, newParent, oldKeys);
+    const ok = await verifyIpfsLock({
+      dns: { ipfsCid: a3.cid, ipfsEpoch: 3 },
+      live: liveFor(a3, newParent),
+      cache: cacheFor(a1, oldKeys),
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3.cid, a3.bytes], [a2.cid, a2.bytes]])),
+    });
+    expect(ok.outcome).toBe("verified");
+
+    // Chain reachable but rotation not signed by the cached parent: reject.
+    const a2n = anchor(2, a1.cid, newParent);
+    const a3n = anchor(3, a2n.cid, newParent);
+    const bad = await verifyIpfsLock({
+      dns: { ipfsCid: a3n.cid, ipfsEpoch: 3 },
+      live: liveFor(a3n, newParent),
+      cache: cacheFor(a1, oldKeys),
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3n.cid, a3n.bytes], [a2n.cid, a2n.bytes]])),
+    });
+    expect(bad.outcome).toBe("failed");
+    expect(bad.reason).toBe(ROGUE_REINSTALL);
+
+    // Rotation signed by cached parent but chain does not reach cached anchor: reject.
+    const dangling = anchor(2, "b" + "c".repeat(58), newParent, oldKeys);
+    const a3d = anchor(3, dangling.cid, newParent, oldKeys);
+    const broken = await verifyIpfsLock({
+      dns: { ipfsCid: a3d.cid, ipfsEpoch: 3 },
+      live: liveFor(a3d, newParent),
+      cache: cacheFor(a1, oldKeys),
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3d.cid, a3d.bytes], [dangling.cid, dangling.bytes]])),
+    });
+    expect(broken.outcome).toBe("failed");
+  });
+
+  it("still rejects epoch rollback and same-epoch equivocation from the same parent", async () => {
+    const keys = newKeys();
+    const a3 = anchor(3, null, keys);
+    const a1 = anchor(1, a3.cid, keys);
+    const rollback = await verifyIpfsLock({
+      dns: { ipfsCid: a1.cid, ipfsEpoch: 1 },
+      live: liveFor(a1, keys),
+      cache: cacheFor(a3, keys),
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a1.cid, a1.bytes]])),
+    });
+    expect(rollback.outcome).toBe("failed");
+    expect(rollback.reason).toContain("rollback");
+
+    const a3b = anchor(3, "b" + "d".repeat(58), keys);
+    const equiv = await verifyIpfsLock({
+      dns: { ipfsCid: a3b.cid, ipfsEpoch: 3 },
+      live: liveFor(a3b, keys),
+      cache: cacheFor(a3, keys),
+      now: issued + 20,
+      fetchBytes: fetcher(new Map([[a3b.cid, a3b.bytes]])),
+    });
+    expect(equiv.outcome).toBe("failed");
+    expect(equiv.reason).toContain("equivocation");
   });
 });

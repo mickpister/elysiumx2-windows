@@ -314,6 +314,77 @@ function liveKeysMatch(payload: AnchorPayload, live: ParentKeys): boolean {
   return true;
 }
 
+export const IPFS_CHAIN_MAX_HOPS = 16;
+
+function normalizeAnchorDomain(value: string): string {
+  return value.trim().replace(/\.$/, "").toLowerCase();
+}
+
+/** True when the payload carries the same Tier-1 parent as the cached anchor: parent_pub_fp plus both hybrid parent public keys. */
+function payloadSameParentAsCached(payload: AnchorPayload, active: AnchorCacheEntry): boolean {
+  if (!sameHex(active.parent_pub_fp, payload.parent_pub_fp)) return false;
+  const cached = keysFromCache(active);
+  const cachedEcdsa = cached.ecdsaPk ? compressedP256(cached.ecdsaPk) : null;
+  const payloadEcdsa = decodePublicKey(payload.parent_pub_b64);
+  const payloadMl = decodePublicKey(payload.parent_mldsa65_pub_b64);
+  if (!cachedEcdsa || !cached.mldsaPk) return false;
+  if (!payloadEcdsa || !sameBytes(payloadEcdsa, cachedEcdsa)) return false;
+  if (!payloadMl || !sameBytes(payloadMl, cached.mldsaPk)) return false;
+  return true;
+}
+
+/**
+ * Opportunistic bounded prev_cid walk from payload.prev_cid back to active.cid (at most IPFS_CHAIN_MAX_HOPS hops).
+ * Every intermediate anchor must be reachable, match its CID, parse canonically, carry a valid hybrid signature by the
+ * parent keys it embeds, belong to the same anchor domain, and have a strictly decreasing epoch that stays above
+ * active.epoch. Returns true only when the walk lands exactly on active.cid.
+ */
+async function walkPrevCidChain(input: {
+  startPrevCid: string | null;
+  startEpoch: number;
+  active: AnchorCacheEntry;
+  anchorDomain: string;
+  host: string;
+  port: number;
+  fetchBytes: AnchorFetcher;
+  countFetch: () => void;
+}): Promise<boolean> {
+  let nextCid = input.startPrevCid;
+  let upperEpoch = input.startEpoch;
+  const seen = new Set<string>();
+  const root = normalizeAnchorDomain(input.anchorDomain);
+  for (let hop = 0; hop < IPFS_CHAIN_MAX_HOPS; hop += 1) {
+    if (!nextCid || nextCid.length !== 59 || seen.has(nextCid)) return false;
+    seen.add(nextCid);
+    if (nextCid === input.active.cid) return upperEpoch > input.active.epoch;
+    let bytes: Uint8Array | null = null;
+    for (const url of anchorUrls(nextCid, input.host, input.port)) {
+      input.countFetch();
+      const got = await input.fetchBytes(url);
+      if (got && got.length) {
+        bytes = got;
+        break;
+      }
+    }
+    if (!bytes || !cidMatchesContent(nextCid, bytes)) return false;
+    const env = parseAnchorEnvelope(bytes);
+    if (!env) return false;
+    const p = env.payload;
+    if (normalizeAnchorDomain(p.domain) !== root) return false;
+    if (!Number.isInteger(p.epoch) || p.epoch >= upperEpoch || p.epoch <= input.active.epoch) return false;
+    const hopKeys: ParentKeys = {
+      ecdsaPk: decodePublicKey(p.parent_pub_b64),
+      mldsaPk: decodePublicKey(p.parent_mldsa65_pub_b64),
+    };
+    // A hop is authentic if signed by the parent keys it embeds, or (a parent rotation) by the cached parent.
+    const hopMsg = anchorMessage(p);
+    if (!verifyCertbotHybrid(hopMsg, env, hopKeys) && !verifyCertbotHybrid(hopMsg, env, keysFromCache(input.active))) return false;
+    upperEpoch = p.epoch;
+    nextCid = p.prev_cid;
+  }
+  return false;
+}
+
 export async function verifyIpfsLock(input: {
   dns: IpfsDnsFields;
   live: LiveBroadcast;
@@ -443,6 +514,10 @@ export async function verifyIpfsLock(input: {
   if (!fieldsOk) return empty("failed", "broadcast coherence mismatch");
 
   // F10: Enforce strict epoch monotonicity and anti-equivocation while unexpired anchor is active
+  // Claim #4: forward epochs that skip intermediates (epoch 1 -> 3 / 1 -> 5) are accepted when the same
+  // Tier-1 parent signed both anchors and the live hybrid signature verifies; a changed parent must prove
+  // a bounded prev_cid chain back to the cached anchor with the rotation signed by the cached parent.
+  let rotationChainedToActive = false;
   if (active && now <= active.expires_at) {
     if (payload.epoch < active.epoch) {
       return empty("failed", "IPFS anchor epoch rollback rejected", { issuedAt, expiresAt, epoch: payload.epoch });
@@ -450,17 +525,39 @@ export async function verifyIpfsLock(input: {
     if (payload.epoch === active.epoch && input.dns.ipfsCid !== active.cid) {
       return empty("failed", "IPFS anchor epoch equivocation rejected", { issuedAt, expiresAt, epoch: payload.epoch });
     }
-    if (input.dns.ipfsCid !== active.cid && payload.prev_cid !== active.cid) {
-      if (!sameHex(active.parent_pub_fp, payload.parent_pub_fp)) {
-        return empty("failed", ROGUE_REINSTALL);
+    if (payload.epoch > active.epoch && input.dns.ipfsCid !== active.cid && payload.prev_cid !== active.cid) {
+      const sameParent = payloadSameParentAsCached(payload, active);
+      const chainOk = await walkPrevCidChain({
+        startPrevCid: payload.prev_cid,
+        startEpoch: payload.epoch,
+        active,
+        anchorDomain: payload.domain,
+        host: input.live.domain,
+        port: input.live.port,
+        fetchBytes,
+        countFetch: () => {
+          fetches += 1;
+        },
+      });
+      if (sameParent) {
+        if (!liveSigOk) {
+          return empty("failed", "parent signature rejected", { issuedAt, expiresAt, epoch: payload.epoch });
+        }
+        // Same parent: accept across skipped epochs whether or not unpinned intermediates are still reachable.
+        rotationChainedToActive = chainOk;
+      } else {
+        const rotationSignedByCached = verifyCertbotHybrid(message, envelope, keysFromCache(active));
+        if (!chainOk || !rotationSignedByCached) {
+          return empty("failed", ROGUE_REINSTALL, { issuedAt, expiresAt, epoch: payload.epoch });
+        }
+        rotationChainedToActive = true;
       }
-      return empty("failed", "IPFS anchor chain link (prev_cid) missing", { issuedAt, expiresAt, epoch: payload.epoch });
     }
   }
+  const linkedToActive = Boolean(active && (payload.prev_cid === active.cid || rotationChainedToActive));
 
   if (active && now <= active.expires_at && !sameHex(active.parent_pub_fp, payload.parent_pub_fp)) {
-    const chainSigned =
-      payload.prev_cid === active.cid && verifyCertbotHybrid(message, envelope, keysFromCache(active));
+    const chainSigned = linkedToActive && verifyCertbotHybrid(message, envelope, keysFromCache(active));
     if (!chainSigned) return empty("failed", ROGUE_REINSTALL);
   } else if (!liveSigOk) {
     return empty("failed", "parent signature rejected");
@@ -471,7 +568,7 @@ export async function verifyIpfsLock(input: {
     return empty("failed", "epoch handoff rejected");
   }
 
-  if (!liveSigOk && !(active && payload.prev_cid === active.cid)) {
+  if (!liveSigOk && !(active && linkedToActive)) {
     return empty("failed", "parent signature rejected");
   }
 

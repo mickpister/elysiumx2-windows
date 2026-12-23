@@ -1,6 +1,6 @@
 # ElysiumX²
 
-**ElysiumX² for Windows** is a fast Windows browser for Windows 10 and Windows 11 PCs, and an open-source browser built as a post-quantum browser, a private web browser, and a zero-tracking browser. It secures every connection with NIST FIPS 203 ML-KEM and NIST FIPS 204 ML-DSA-65 over TLS 1.3 hybrid PQC, making it an anti-MITM browser whose Green Lock relies on a self-signed PQC keyring, IPFS certificate verification, an endpoint certificate firewall, and IPv6 security checks. Everyday browsing gets a built-in ad blocker, a privacy-first search engine with multi-DNS search across 15 public resolvers, an encrypted cookie vault, and a URL-bound PQC password vault, and together with ElysiumX² PQC Certbot this Windows browser is part of a free Cloudflare alternative ecosystem.
+**ElysiumX² for Windows** is a fast Windows browser for Windows 10 and Windows 11 PCs, and an open-source browser built as a post-quantum browser, a private web browser, and a zero-tracking browser. It secures every connection with NIST FIPS 203 ML-KEM and NIST FIPS 204 ML-DSA-65 over TLS 1.3 hybrid PQC, making it an anti-MITM browser whose Green Lock relies on a self-signed PQC keyring, IPFS certificate verification, an endpoint certificate firewall, and IPv6 security checks. Everyday browsing gets a built-in ad blocker, a privacy-first search engine with multi-DNS search across 15 public resolvers, an encrypted cookie vault, and a URL-bound PQC password vault, and this Windows browser is part of a free Cloudflare alternative ecosystem.
 
 Cross-platform browser for Windows, macOS, and Android with the embedded ElysiumX² search and integration engine, a simultaneous 15-resolver DNS engine, and network-layer ad and tracker blocking.
 
@@ -90,3 +90,7 @@ cd apps/android && ./gradlew testDebugUnitTest
 ```
 
 Core tests cover the premise gate, preference-dependent options, BM25/semantic hybrid search, Gopher navigation, autocomplete, Capstone 56 convergence, Capstone 57 reverse coordination, the 15-resolver DNS engine, and the Shield.
+
+## About ElysiumX² PQC Certbot
+
+ElysiumX² PQC Certbot is the optional server-side companion for website operators: it sets up the site's post-quantum wrapper, publishes the signed DNS and optional IPFS lock records that this browser checks for the Green Lock, and renews the site's certificate automatically. Browser users do not need to install it. For more information, see [ElysiumX² PQC Certbot](https://github.com/mickpister/elysiumx2-pqc-certbot).
