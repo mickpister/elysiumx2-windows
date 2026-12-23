@@ -81,6 +81,28 @@ function renderLock(lock) {
   button.hidden = false;
   button.className = `lock ${lock.lock}`;
   button.title = lock.title || "Connection security";
+  if (lock.dnis) {
+    const c = lock.checks || {};
+    const pass = (v) => (v ? "pass" : "not verified");
+    const daemon = lock.daemonState === "DISABLED" ? "off" : String(lock.daemonState || "").toLowerCase();
+    popover.innerHTML = `<strong>${escapeHtml(lock.title)}</strong>
+      <p class="lock-badge ${escapeHtml(lock.lock)}">${escapeHtml(badge)}</p>
+      <p>${escapeHtml(lock.reason || "")}</p>
+      <p>Distributed Address Network ID: ${escapeHtml(lock.distributedId || "")}</p>
+      <p>Transport: ${escapeHtml(lock.transport || "")}</p>
+      <p>DNIS daemon: ${escapeHtml(daemon)}</p>
+      ${developerMode ? `<p>ECDSA P-384 leaf signature: ${pass(c.ecdsaP384Valid)}</p>
+      <p>Hybrid ML-DSA-65 / Ed25519 binding: ${pass(c.hybridBindingValid)}</p>
+      <p>Dual-matched PCHMessageStart: ${pass(c.dualMatchValid)}</p>
+      <p>IC_container pin: ${pass(c.icPinValid)}${lock.icFingerprint ? " · " + escapeHtml(lock.icFingerprint) : ""}</p>
+      <p>Validity window: ${pass(c.timeWindowValid)}</p>
+      <p>Settled ZK rollup: ${pass(c.zkRollupSettled)}</p>
+      <p>Genesis Anchor: ${pass(c.genesisAnchorValid)} · ${escapeHtml(lock.genesisAnchorHex || "")}</p>
+      <p>Merkle Genesis Root: ${escapeHtml(lock.merkleGenesisRootHex || "")}</p>
+      <p>Certificate fingerprint: ${escapeHtml(lock.fingerprint || "n/a")}</p>` : ""}
+      <p><a href="elysium://dnis">DNIS settings &amp; BusyBox onboarding</a></p>`;
+    return;
+  }
   const warning = lock.warning ? `<p>${escapeHtml(lock.warning)}</p>` : "";
   const link = lock.wrapperRepo ? `<p><a href="${escapeHtml(lock.wrapperRepo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(lock.wrapperRepo)}</a></p>` : "";
   const badge = lock.badge || lock.title || "";

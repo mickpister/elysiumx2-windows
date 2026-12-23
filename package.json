@@ -5,18 +5,19 @@
   "description": "ElysiumX² cross-platform browser with embedded 57-algorithm search engine, 15-resolver DNS, and network-layer ad blocking",
   "workspaces": [
     "packages/core",
+    "packages/dnis",
     "packages/pqc-overlay",
     "packages/pqc-relay",
     "packages/password-vault",
     "apps/desktop"
   ],
   "scripts": {
-    "build:packages": "npm run build -w packages/core && npm run build -w packages/pqc-overlay && npm run build -w packages/pqc-relay && npm run build -w packages/password-vault",
+    "build:packages": "npm run build -w packages/core && npm run build -w packages/dnis && npm run build -w packages/pqc-overlay && npm run build -w packages/pqc-relay && npm run build -w packages/password-vault",
     "build": "npm run build:packages && npm run build -w apps/desktop",
     "pretest": "npm run build:packages",
-    "test": "npm run test -w packages/core && npm run test -w packages/pqc-overlay && npm run test -w packages/pqc-relay && npm run test -w packages/password-vault",
+    "test": "npm run test -w packages/core && npm run test -w packages/dnis && npm run test -w packages/pqc-overlay && npm run test -w packages/pqc-relay && npm run test -w packages/password-vault && npx vitest run apps/desktop/tests",
     "pretypecheck": "npm run build:packages",
-    "typecheck": "npm run typecheck -w packages/core && npm run typecheck -w packages/pqc-overlay && npm run typecheck -w packages/pqc-relay && npm run typecheck -w packages/password-vault && npm run typecheck -w apps/desktop",
+    "typecheck": "npm run typecheck -w packages/core && npm run typecheck -w packages/dnis && npm run typecheck -w packages/pqc-overlay && npm run typecheck -w packages/pqc-relay && npm run typecheck -w packages/password-vault && npm run typecheck -w apps/desktop",
     "vault:wasm": "node scripts/build-vault-wasm.mjs && node scripts/copy-vault-wasm.mjs",
     "desktop": "npm run start -w apps/desktop",
     "desktop:pack": "npm run pack -w apps/desktop",

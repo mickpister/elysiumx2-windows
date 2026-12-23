@@ -27,7 +27,7 @@ export interface RenderPageOptions {
   searchProxy?: string | null;
 }
 
-function shell(title: string, body: string, theme: "dark" | "light" = "dark", opts: RenderPageOptions = {}): string {
+export function shell(title: string, body: string, theme: "dark" | "light" = "dark", opts: RenderPageOptions = {}): string {
   const nextTheme = theme === "dark" ? "light" : "dark";
   const darkLabel = theme === "dark" ? "On" : "Off";
   const cspNonce = randomBytes(12).toString("base64");
@@ -838,6 +838,26 @@ export async function renderInternalPage(
          </div>
          <div class="card"><div class="table-wrap"><table><thead><tr><th>Origin</th><th>Sealed Cookies</th><th>Mode</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="muted">No site cookies sealed in this session yet</td></tr>'}</tbody></table></div></div>
        </main>`,
+      theme,
+      opts,
+    );
+  }
+  // DNIS routes are normally served by the desktop main process (which owns the DNIS controller);
+  // these fallbacks keep the menu routes handled if the page renderer is reached directly.
+  if (url.hostname === "dnis") {
+    return shell(
+      "DNIS Network & BusyBox",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>DNIS Distributed Network &amp; BusyBox Onboarding</h1></header>
+       <main><div class="card"><p style="margin:0">Optional DNIS Distributed Address Network ID integration: daemon toggle, network-wide token, cryptographic name registration, signed container import, BusyBox SSH credential pack, and flavor install command.</p></div></main>`,
+      theme,
+      opts,
+    );
+  }
+  if (url.hostname === "dnis-site") {
+    return shell(
+      "DNIS Distributed Address",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>DNIS Distributed Address</h1></header>
+       <main><div class="card"><p style="margin:0">Distributed Address Network ID view with the internal High-Level ZK-TLS padlock.</p></div></main>`,
       theme,
       opts,
     );

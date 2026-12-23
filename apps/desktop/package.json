@@ -15,7 +15,8 @@
   "dependencies": {
     "@elysiumx2/core": "1.0.0",
     "@elysiumx2/password-vault": "1.0.0",
-    "@elysiumx2/pqc-overlay": "1.0.0"
+    "@elysiumx2/pqc-overlay": "1.0.0",
+    "@elysiumx2/dnis": "1.0.0"
   },
   "devDependencies": {
     "electron": "33.2.1",
