@@ -368,6 +368,8 @@ export interface PqcPageStatus {
     sealed: number;
     lock?: {
       lock?: string | null;
+      mode?: string | null;
+      title?: string | null;
       protocolVersion?: string | null;
       parentBinding?: string | null;
       childDelegation?: string | null;
@@ -516,6 +518,48 @@ function homeView(): string {
     mix: false,
     caption: recent.length ? `${index.size} indexed` : "Ready",
   })}<main><div class="results-frame">${cards}</div></main>`;
+}
+
+type PqcOrigin = PqcPageStatus["origins"][number];
+
+/**
+ * elysium://pqc card status lines. Maroon (non-Certbot) origins run only the local
+ * unidirectional browser-side overlay, so the server-side Certbot tier fields would all
+ * read n/a; show plain Browser Overlay / Server Certbot status instead. Certbot-enabled
+ * origins (Green, Amber, Red) keep the full Tier 1/2/3, K_sess suite and sealed cookie detail.
+ */
+export function pqcStatusLines(origin: PqcOrigin): string {
+  const lock = origin.lock || {};
+  const lockColor = (lock.lock || "").toLowerCase();
+  const mode = lock.mode || origin.mode;
+  const sealed = origin.sealed ?? 0;
+  const maroon = lockColor === "maroon" || (!lockColor && mode === "UNIDIRECTIONAL");
+  if (maroon && mode === "UNIDIRECTIONAL") {
+    return (
+      `<p>Browser Overlay: Active (TLS leaf-bound · Unidirectional PQC · ${sealed} sealed cookies)</p>` +
+      `<p>Server Certbot: Not installed on this site (standard HTTPS)</p>`
+    );
+  }
+  const tier1 = lock.algSuite || "n/a";
+  const tier2 = lock.dnsQuorum || "n/a";
+  const epoch = lock.ipfsEpoch == null ? "n/a" : String(lock.ipfsEpoch);
+  return (
+    `<p>Tier 1: ${escapeHtml(tier1)} · Tier 2: ${escapeHtml(tier2)}</p>` +
+    `<p>Tier 3: ${escapeHtml(lock.ipfsLock || "Not Enabled")} · ${escapeHtml(lock.ipfsCid || "n/a")} · epoch ${escapeHtml(epoch)}</p>` +
+    `<p>Active K_sess suite: ${escapeHtml(lock.suite || "none")} · Sealed cookies: ${sealed}</p>`
+  );
+}
+
+function pqcOriginCard(origin: PqcOrigin): string {
+  const lock = origin.lock || {};
+  const color = (lock.lock || (origin.mode === "UNIDIRECTIONAL" ? "maroon" : "")).toUpperCase() || "—";
+  const title = lock.title || lock.badge || origin.mode;
+  return (
+    `<div class="card"><h3 style="margin:0 0 8px;font-size:16px">${escapeHtml(origin.host)} · ${escapeHtml(color)}</h3>` +
+    `<p>${escapeHtml(title)}</p>` +
+    pqcStatusLines(origin) +
+    `</div>`
+  );
 }
 
 export async function renderInternalPage(
@@ -726,14 +770,13 @@ export async function renderInternalPage(
   }
   if (url.hostname === "pqc" || url.hostname === "security") {
     const status = pqc || { keyring: { fingerprint: "offline", mlDsa: "ML-DSA-65", slhDsa: "SLH-DSA-128s", kem: "ML-KEM-768" }, proxyPort: null, origins: [] };
-    const rows = status.origins
-      .map((o) => `<tr><td>${escapeHtml(o.host)}</td><td>${escapeHtml(o.tlsVersion)}</td><td>${escapeHtml(o.state)}</td><td>${escapeHtml(o.lock?.badge || o.lock?.lock || "—")}</td></tr>`)
-      .join("");
+    const cards = status.origins.map((o) => pqcOriginCard(o)).join("");
     return shell(
-      "Security",
-      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>PQC Security</h1></header>
-       <main><div class="card"><p>Keyring: ${escapeHtml(status.keyring.mlDsa)} + ${escapeHtml(status.keyring.slhDsa)} + ${escapeHtml(status.keyring.kem)}</p></div>
-       <div class="table-wrap"><table><thead><tr><th>Origin</th><th>TLS</th><th>State</th><th>Lock</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">No origins inspected yet</td></tr>'}</tbody></table></div></main>`,
+      "PQC Security & Lock",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>PQC Security &amp; Lock</h1></header>
+       <main><div class="card"><p>Dynamic keyring fingerprint: <strong>${escapeHtml(status.keyring.fingerprint)}</strong></p>
+       <p class="muted" style="margin:0">${escapeHtml(status.keyring.mlDsa)} · ${escapeHtml(status.keyring.kem)} · active K_sess suite follows the bound origin.</p></div>
+       ${cards || '<div class="card"><p class="muted" style="margin:0">No HTTPS origin bound yet.</p></div>'}</main>`,
       theme,
       opts,
     );
