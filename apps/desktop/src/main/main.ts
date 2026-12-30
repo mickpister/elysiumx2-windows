@@ -33,13 +33,18 @@ import {
   type OnboardingFlavorAlias,
   type PersistedDnisBrowserState,
 } from "@elysiumx2/dnis";
-import { renderDnisOnboardingBody, renderDnisSiteBody } from "./dnis-pages.js";
+import { renderDnisOnboardingBody, renderDnisSiteBody, renderOwnerPrivateViewerHtml } from "./dnis-pages.js";
+import { DnisContainersStore } from "./dnis-containers-store.js";
 import {
   DnisNetworkIdIsolation,
   getDiscoverability,
   handleLiveDnisProtocolRequest,
   ircContainerStatus,
+  DNIS_GATEWAY_ORIGIN,
+  openPrivateViewSession,
+  parseElysiumAddress,
   renderDnisBlockedBody,
+  searchGopherRelay,
   renderDiscoverabilityToggle,
   renderIrcWizardBody,
   setDiscoverability,
@@ -61,7 +66,7 @@ import {
   classifyExternalDnisNavigation,
   pageNavigationToDnisActionBlocked,
 } from "./dnis-action-guard.js";
-import { buildDnisWizardBundle, dnisExportFile } from "./dnis-wizard-ui.js";
+import { allModulesChecked, buildDnisWizardBundle, dnisExportFile, setConnectStatusNote, setModuleCheck } from "./dnis-wizard-ui.js";
 
 const CHROME_HEIGHT = 92;
 const VAULT_PANEL_HEIGHT = 168;
@@ -118,6 +123,16 @@ let developerMode = false;
 let searchProxy = "";
 const dnis = new DnisBrowserController();
 let dnisNotice: { ok: boolean; text: string } | undefined;
+let containersStore: DnisContainersStore | null = null;
+let pendingDeleteContainer: { canonicalAddress: string; challengeId: string } | undefined;
+let pendingDeepLinkUrl: string | undefined;
+
+function getContainersStore(): DnisContainersStore {
+  if (!containersStore) {
+    containersStore = new DnisContainersStore(join(app.getPath("userData"), "dnis-containers"));
+  }
+  return containersStore;
+}
 let ircNotice: { ok: boolean; text: string } | undefined;
 const dnisIsolation = new DnisNetworkIdIsolation();
 const daemonRunner = new DesktopDaemonRunner();
@@ -218,6 +233,18 @@ async function handleDnisPage(url: URL, theme: "dark" | "light", request?: Reque
         '<div class="card"><h2 style="margin-top:0">DNIS IRC</h2><p><a href="elysium://irc">Open the isolated BusyBox IRC container wizard (elysium://irc)</a></p></div>',
     );
   }
+  if (url.hostname === "private-view") {
+    const rawAddr = url.searchParams.get("address") || "";
+    const parsed = parseElysiumAddress(rawAddr);
+    if (parsed.kind !== "node") {
+      return html("Private Container", renderDnisSiteBody(null, null, rawAddr, { developerMode }));
+    }
+    const store = getContainersStore();
+    const owned = store.getContainer(parsed.canonicalAddress);
+    const ownerToken = owned ? owned.roleRecord.recordDigestHex : null;
+    const sessionInfo = await openPrivateViewSession(parsed.canonicalAddress, ownerToken);
+    return html("Private Desktop", renderOwnerPrivateViewerHtml(parsed.canonicalAddress, sessionInfo, { cspNonce, developerMode }));
+  }
   if (url.hostname === "dnis-site") {
     const route = routeFromInternalUrl(url.toString());
     if (route) return Response.redirect(liveRouteUrl(route), 302);
@@ -270,6 +297,26 @@ async function handleDnisPage(url: URL, theme: "dark" | "light", request?: Reque
     }
     const executeDnisOp = (actionUrl: URL): void => {
       const actionOp = actionUrl.searchParams.get("op") || "";
+      if (actionOp === "assign-role") {
+        const addr = actionUrl.searchParams.get("address") || dnis.getOnboarding()?.step3.distributedId || "";
+        const roleRaw = actionUrl.searchParams.get("role") === "irc-forum" ? "irc-forum" : "linux-kernel";
+        const modeRaw = roleRaw === "irc-forum"
+          ? "irc-forum"
+          : actionUrl.searchParams.get("mode") === "private-desktop"
+            ? "private-desktop"
+            : "web-server";
+        const visRaw = modeRaw === "private-desktop" || actionUrl.searchParams.get("visibility") === "private" ? "private" : "public";
+        const disc = actionUrl.searchParams.get("discoverable") === "yes";
+        const saved = getContainersStore().assignContainerRole({
+          address: addr,
+          role: roleRaw,
+          mode: modeRaw,
+          visibility: visRaw,
+          discoverable: disc,
+        });
+        dnisNotice = { ok: true, text: "Container role signed and autosaved: " + saved.role + "/" + saved.mode + " at " + saved.canonicalAddress };
+        return;
+      }
       if (actionOp === "run-daemon" || actionOp === "confirm-daemon" || actionOp === "irc-run-daemon" || actionOp === "irc-confirm-daemon" || actionOp === "discoverability") {
         // Handled asynchronously right below.
       } else if (actionOp === "onboard") {
@@ -300,6 +347,22 @@ async function handleDnisPage(url: URL, theme: "dark" | "light", request?: Reque
         dnisNotice = { ok: true, text: "DNIS identity and onboarding state reset." };
       } else if (actionOp === "cancel-confirm") {
         dnisPendingConfirmation = undefined;
+      } else if (actionOp === "module") {
+        // INT-GUI2: user checkmark for one Connect-gate module (persisted), same as Android/iOS action=module.
+        const idx = Number(actionUrl.searchParams.get("m") || "0");
+        const res = setModuleCheck(idx, actionUrl.searchParams.get("checked") !== "0");
+        if (!res.ok) dnisNotice = { ok: false, text: res.error || "Unknown module number; nothing was changed." };
+      } else if (actionOp === "connect") {
+        // INT-GUI2: Connect unlocks only when every module is checkmarked (Android/iOS parity).
+        if (!dnis.getOnboarding()) {
+          dnisNotice = { ok: false, text: "Register a cryptographic DNIS name first (Step 3) so the container parameters can be prepared." };
+        } else if (!allModulesChecked()) {
+          dnisNotice = { ok: false, text: "Check off every module first. Connect unlocks only when all modules are checkmarked." };
+        } else {
+          setConnectStatusNote("All modules go — the Wizard Complete Script is highlighted below. Copy it, paste it into your terminal, then clear your clipboard.");
+          dnisNotice = { ok: true, text: "All Modules Go — Connect: the Wizard Complete Script is shown at the bottom of this page." };
+          redirectTarget = "elysium://dnis#dnis-wizard-complete";
+        }
       } else if (actionOp === "approve-external") {
         const pending = tabId ? dnisPendingExternalPrompts.get(tabId) : undefined;
         if (tabId) dnisPendingExternalPrompts.delete(tabId);
@@ -640,7 +703,45 @@ async function handleElysiumRequest(request: Request, isPrivate = false): Promis
     const exportResponse = handleDnisExport(url, request);
     if (exportResponse) return exportResponse;
   }
-  if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action" || url.hostname === "irc") {
+  if (url.pathname.startsWith("/api/private-view/")) {
+    const restPath = url.pathname;
+    const isStream = restPath.endsWith("/stream");
+    const isInput = restPath.endsWith("/input");
+    if (isStream || isInput) {
+      const m = /^\/api\/private-view\/([^/]+)\/(stream|input)$/.exec(restPath);
+      const addr = m ? decodeURIComponent(m[1]!) : "";
+      const owned = getContainersStore().getContainer(addr);
+      const headers: Record<string, string> = {};
+      if (owned) headers["x-elysium-owner-token"] = owned.roleRecord.recordDigestHex;
+      if (isInput) headers["content-type"] = "application/json";
+      const bodyText = isInput ? await request.text() : undefined;
+      return fetch(DNIS_GATEWAY_ORIGIN + restPath, {
+        method: isInput ? "POST" : "GET",
+        headers,
+        body: bodyText,
+      });
+    }
+  }
+  const parsedElysium = parseElysiumAddress(request.url);
+  if (parsedElysium.kind === "node") {
+    const owned = getContainersStore().getContainer(parsedElysium.canonicalAddress);
+    if (owned && owned.mode === "private-desktop") {
+      return Response.redirect("elysium://private-view?address=" + encodeURIComponent(parsedElysium.canonicalAddress), 302);
+    }
+    const rest = (parsedElysium.path === "/" ? "" : parsedElysium.path) + parsedElysium.query + parsedElysium.fragment;
+    return serveLiveDnis({
+      scheme: parsedElysium.plane === "irc" ? "elysium-irc" : "dnis",
+      canonical: parsedElysium.canonicalAddress,
+      rest,
+    });
+  }
+  if (parsedElysium.kind === "blocked") {
+    return new Response(shell("DNIS", renderDnisSiteBody(null, null, request.url, { developerMode }), currentTheme, { developerMode, searchProxy }), {
+      status: 400,
+      headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
+    });
+  }
+  if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action" || url.hostname === "irc" || url.hostname === "private-view") {
     const cspNonce = randomBytes(16).toString("base64url");
     const dnisResponse = await handleDnisPage(url, currentTheme, request, cspNonce, tabForProtocolRequest(request, url)?.id);
     if (dnisResponse) return dnisResponse;
@@ -934,6 +1035,16 @@ app.whenReady().then(async () => {
     secureDnsMode: "secure",
     secureDnsServers: dohEndpoints(),
   });
+  try {
+    app.setAsDefaultProtocolClient("elysium");
+    app.setAsDefaultProtocolClient("elysium-irc");
+  } catch {}
+  void getContainersStore().autoRestartAssignedContainers({
+    startContainer: async () => {
+      const h = await checkDaemonHealth("dnis");
+      return { ok: h.ok, error: h.ok ? undefined : h.error || "Local DNIS gateway offline" };
+    },
+  });
   protocol.handle("elysium", (request) => handleElysiumRequest(request));
   registerElysiumProtocol(session.fromPartition("persist:elysium"));
   registerElysiumProtocol(session.defaultSession);
@@ -976,11 +1087,43 @@ app.whenReady().then(async () => {
   });
   idleSpider.start();
   createWindow();
+  const argvUrl = process.argv.find((a) => /^(elysium|elysium-irc):\/\//i.test(a)) || pendingDeepLinkUrl;
+  if (argvUrl) {
+    pendingDeepLinkUrl = undefined;
+    openExternalProtocolUrl(argvUrl);
+  }
 });
 
 app.on("before-quit", () => { daemonRunner.dispose(); });
 app.on("before-quit", () => {
   idleSpider?.stop();
+});
+
+function openExternalProtocolUrl(rawUrl: string): void {
+  const parsed = parseElysiumAddress(rawUrl);
+  if (parsed.kind !== "node" && parsed.kind !== "internal-page") return;
+  if (!win) {
+    pendingDeepLinkUrl = rawUrl;
+    return;
+  }
+  const tab = createTab(rawUrl);
+  selectTab(tab.id);
+  if (win.isMinimized()) win.restore();
+  win.focus();
+}
+
+app.on("open-url", (event, rawUrl) => {
+  event.preventDefault();
+  openExternalProtocolUrl(rawUrl);
+});
+
+app.on("second-instance", (_event, argv) => {
+  const match = argv.find((a) => /^(elysium|elysium-irc):\/\//i.test(a));
+  if (match) openExternalProtocolUrl(match);
+  else if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  }
 });
 
 app.on("window-all-closed", () => {
