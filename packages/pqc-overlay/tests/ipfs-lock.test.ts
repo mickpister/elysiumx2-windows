@@ -559,7 +559,8 @@ describe("Claim #4: IPFS skipped-epoch chain", () => {
     const newParent = newKeys();
     const a1 = anchor(1, null, oldKeys);
     const a2 = anchor(2, a1.cid, newParent, oldKeys);
-    const a3 = anchor(3, a2.cid, newParent, oldKeys);
+    // R1: the live anchor declares the new parent and is signed by the new parent.
+    const a3 = anchor(3, a2.cid, newParent);
     const ok = await verifyIpfsLock({
       dns: { ipfsCid: a3.cid, ipfsEpoch: 3 },
       live: liveFor(a3, newParent),

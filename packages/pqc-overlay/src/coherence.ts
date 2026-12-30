@@ -202,12 +202,12 @@ export async function verifyBroadcastCoherence(input: {
     });
     if (!mergeRes.valid) {
       taprootStatus = "failed";
-      const taprootReason = mergeRes.reason || "taproot_merge curve check failed";
-      // Curve/tweak mismatch means the live PQC key hashes (or domain/IP/port bound into the tweak) differ from the signed merge.
-      const taprootDiagnostic = taprootReason.includes("curve check failed") && !taprootReason.includes("taproot PQC key mismatch")
-        ? taprootReason + "; taproot PQC key mismatch"
-        : taprootReason;
-      return base("red", "Tamper / Cert-Firewall Violation / Rogue Reinstall", taprootDiagnostic, null, firewall.status, firewall.matchedIp, firewall.matchedPort, firewall.epSha3);
+      // Claim #4 diagnostic: separate PQC key drift (declared PQC key hashes differ from the live manifest) from curve/domain/IP errors.
+      const declaredDsa = (input.doc.taproot_merge.pqc_mldsa65_pub_sha256 || "").trim().toLowerCase();
+      const declaredKem = (input.doc.taproot_merge.pqc_mlkem768_pub_sha256 || "").trim().toLowerCase();
+      const pqcKeyMismatch = Boolean((declaredDsa && declaredDsa !== dsaSha256) || (declaredKem && declaredKem !== kemSha256));
+      const mergeReason = mergeRes.reason || "taproot_merge curve check failed";
+      return base("red", "Tamper / Cert-Firewall Violation / Rogue Reinstall", pqcKeyMismatch ? mergeReason + "; taproot PQC key mismatch" : mergeReason, null, firewall.status, firewall.matchedIp, firewall.matchedPort, firewall.epSha3);
     }
     taprootStatus = "verified";
   }
