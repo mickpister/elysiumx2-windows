@@ -902,7 +902,7 @@ export interface HostLedgerEntry {
 }
 
 /**
- * Persistent compressed learned Capstone 56/57 weight ledger (#14).
+ * Persistent compressed learned Capstone 56 and Capstone 57 weight ledger (#14).
  * Stored in ranking-ledger.json.gz with atomic writes and strict Private Mode isolation.
  */
 export class RankingLedger {

@@ -80,7 +80,7 @@ describe("Top-20 Hybrid Optimizations: Sharded .json.gz Index & Learned Capstone
     }
   });
 
-  it("persists compressed learned Capstone 56/57 weight ledger (ranking-ledger.json.gz) and respects Private Mode", () => {
+  it("persists compressed learned Capstone 56 and Capstone 57 weight ledger (ranking-ledger.json.gz) and respects Private Mode", () => {
     const dir = mkdtempSync(join(tmpdir(), "elysium-ledger-test-"));
     try {
       const ledgerPath = join(dir, "ranking-ledger.json.gz");
@@ -171,7 +171,7 @@ describe("Top-20 Hybrid Optimizations: Canonical URL, Sanitizer, Metadata, Sitem
   });
 });
 
-describe("Top-20 Hybrid Optimizations: Capstone 56/57 Domain-Diversity Cap & Desktop CSP/Wiki Compliance", () => {
+describe("Top-20 Hybrid Optimizations: Capstone 56 and Capstone 57 Domain-Diversity Cap & Desktop CSP/Wiki Compliance", () => {
   it("preserves all valid results without tail-dropping, interleaves hosts naturally, and keeps Capstone scores monotonically non-increasing", () => {
     const hits = [];
     for (let i = 0; i < 10; i++) {

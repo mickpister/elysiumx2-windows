@@ -760,7 +760,7 @@ export function buildRankedOrganic(
     deduped.push(card);
   }
 
-  // #21 Domain-diversity cap in Capstone 56/57: max 3 results per host per 50-result page
+  // #21 Domain-diversity cap in Capstone 56 and Capstone 57: max 3 results per host per 50-result page
   const PAGE_SIZE = 50;
   const MAX_PER_HOST_PER_PAGE = 3;
   const remaining = [...deduped];
