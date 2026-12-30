@@ -119,9 +119,15 @@ function connectThroughProxy(proxyPort: number, host: string, originPort: number
       const chunks: Buffer[] = [];
       secure.on("data", (c) => chunks.push(c));
       secure.on("end", () => resolve({ connectStatus: 200, body: Buffer.concat(chunks).toString("utf8") }));
-      secure.on("error", reject);
+      secure.on("error", (err) => {
+        console.error(`[DIAG client] browser TLS error host=${host}: ${(err as Error).message}`);
+        resolve({ connectStatus: 200, body: "CLIENT_TLS_ERROR " + (err as Error).message });
+      });
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      console.error(`[DIAG client] CONNECT request error host=${host}: ${err.message}`);
+      resolve({ connectStatus: -1, body: "CONNECT_REQUEST_ERROR " + err.message });
+    });
     req.end();
   });
 }
@@ -158,6 +164,9 @@ async function scenario(mode: Mode) {
 describe("Wave 2: per-host fail-closed server_hs_sig parity (no Christmas-light cascading)", () => {
   it("accepts a valid server_hs_sig", async () => {
     const r = await scenario("ok");
+    if (!r.attacked.body.includes("wrapped-ok")) {
+      console.error("[DIAG test] attacked=" + JSON.stringify(r.attacked) + " modeA=" + r.modeA + " healthyAfter=" + JSON.stringify(r.healthyAfter) + " modeB=" + r.modeB);
+    }
     expect(r.attacked.body).toContain("wrapped-ok");
     expect(r.modeA).toBe("TWO_PARTY_PQC");
   }, 120000);
