@@ -28,7 +28,7 @@ type Mode = "ok" | "missing" | "bad" | "stripped" | "malformed";
 
 /** Front proxy that rewrites discovery and handshake JSON replies per the attack mode. */
 async function startTamperFront(targetPort: number, bindHost: string, key: string, cert: string, mode: () => Mode) {
-  const server = tls.createServer({ key, cert }, (client) => {
+  const handler = (client: tls.TLSSocket): void => {
     const upstream = tls.connect({ host: "127.0.0.1", port: targetPort, rejectUnauthorized: false });
     client.on("data", (d) => upstream.write(d));
     let buf = Buffer.alloc(0);
@@ -82,9 +82,26 @@ async function startTamperFront(targetPort: number, bindHost: string, key: strin
     upstream.on("error", close);
     client.on("close", close);
     upstream.on("close", close);
+  };
+  const server = tls.createServer({ key, cert }, handler);
+  void bindHost;
+  // Bind the front on BOTH loopback stacks. The proxy reaches it as "localhost", which resolves to ::1
+  // or 127.0.0.1 depending on the OS / dns-result-order; a single-stack listener made the valid-signature
+  // case fail (CONNECT 502 / empty body) whenever "localhost" resolved to the other family.
+  await new Promise<void>((resolve) => server.listen({ port: 0, host: "127.0.0.1" }, resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const server6 = tls.createServer({ key, cert }, handler);
+  const v6Bound = await new Promise<boolean>((resolve) => {
+    server6.once("error", () => resolve(false));
+    server6.listen({ port, host: "::1", ipv6Only: true }, () => resolve(true));
   });
-  await new Promise<void>((resolve) => server.listen(0, bindHost, resolve));
-  return { port: (server.address() as net.AddressInfo).port, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return {
+    port,
+    close: async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      if (v6Bound) await new Promise<void>((r) => server6.close(() => r()));
+    },
+  };
 }
 
 function connectThroughProxy(proxyPort: number, host: string, originPort: number, ca: string): Promise<{ connectStatus: number; body: string }> {
